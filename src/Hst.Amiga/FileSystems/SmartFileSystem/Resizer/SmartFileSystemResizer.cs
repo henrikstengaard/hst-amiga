@@ -35,14 +35,54 @@ namespace Hst.Amiga.FileSystems.SmartFileSystem.Resizer
             PartitionOperation.Resize(stream, SmartFileSystemPartition.Instance, partitionNumber, options,
                 cancellationToken);
 
-        internal static async Task ResizeInPlace(Stream stream, PartitionBlock partitionBlock, uint newCylinders,
+        /// <summary>
+        /// Get min size partition can be shrunk to. File system is checked first and nothing is written. Min size is
+        /// the same, if low cylinder of partition is changed as well. A partition shrunk to min size has little or no
+        /// free space left.
+        /// </summary>
+        /// <param name="stream">Stream with disk containing rigid disk block.</param>
+        /// <param name="partitionNumber">Partition number starting from 1.</param>
+        /// <param name="cancellationToken">Cancellation token.</param>
+        public static Task<PartitionMinSizeResult> GetMinSize(Stream stream, int partitionNumber,
+            CancellationToken cancellationToken = default) =>
+            PartitionOperation.GetMinSize(stream, SmartFileSystemPartition.Instance, partitionNumber, cancellationToken);
+
+        internal static async Task<uint> GetMinCylinders(Stream stream, PartitionBlock partitionBlock,
+            IList<string> messages, CancellationToken cancellationToken)
+        {
+            var geometry = SmartFileSystemHelper.GetGeometry(partitionBlock);
+            var io = new PartitionBlockIo(stream, geometry.FirstByte, geometry.BlockSize, cancellationToken, true);
+            var layout = await SmartFileSystemBlockWalker.Load(io,
+                (uint)((geometry.LastByte - geometry.FirstByte) / geometry.BlockSize), cancellationToken);
+
+            /* blocks always required: reserved blocks, data blocks and admin spaces for administration blocks. extent
+               b-tree blocks except root are not included, since b-tree can be smaller after it's rebuilt */
+            var adminBlocks = layout.AdminBlocks.Count - layout.BNodeContainers.Count + 1;
+            var adminSpaces = (adminBlocks + Constants.BlocksAdmin - 1) / Constants.BlocksAdmin;
+            var minBlocks = Math.Max(partitionBlock.Reserved, 1L) + Math.Max(partitionBlock.PreAlloc, 1L) +
+                            layout.Extents.Values.Sum(x => (long)x.Blocks) +
+                            (long)adminSpaces * Constants.BlocksAdmin;
+            var cylinderSize = PartitionGeometry.GetCylinderSize(partitionBlock);
+
+            return await PartitionMinSizeFinder.Find((minBlocks * geometry.BlockSize + cylinderSize - 1) / cylinderSize,
+                partitionBlock.HighCyl - partitionBlock.LowCyl + 1,
+                cylinders => ResizeInPlace(io, partitionBlock, cylinders, true, new List<string>(), null,
+                    cancellationToken), messages);
+        }
+
+        internal static Task ResizeInPlace(Stream stream, PartitionBlock partitionBlock, uint newCylinders,
+            bool dryRun, IList<string> messages, IProgress<PartitionOperationProgress> progress,
+            CancellationToken cancellationToken) =>
+            ResizeInPlace(new PartitionBlockIo(stream, SmartFileSystemHelper.GetGeometry(partitionBlock).FirstByte,
+                    SmartFileSystemHelper.GetGeometry(partitionBlock).BlockSize, cancellationToken), partitionBlock,
+                newCylinders, dryRun, messages, progress, cancellationToken);
+
+        private static async Task ResizeInPlace(PartitionBlockIo io, PartitionBlock partitionBlock, uint newCylinders,
             bool dryRun, IList<string> messages, IProgress<PartitionOperationProgress> progress,
             CancellationToken cancellationToken)
         {
             var geometry = SmartFileSystemHelper.GetGeometry(partitionBlock);
             var blockSize = geometry.BlockSize;
-            var io = new PartitionBlockIo(stream, geometry.FirstByte, blockSize, cancellationToken);
-
             var oldTotal = (uint)((geometry.LastByte - geometry.FirstByte) / blockSize);
             var newSize = newCylinders * PartitionGeometry.GetCylinderSize(partitionBlock);
             var newTotalLong = newSize / blockSize;

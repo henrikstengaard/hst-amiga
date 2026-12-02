@@ -119,6 +119,33 @@ var result = await Pfs3Resizer.Resize(stream, partitionNumber, new PartitionResi
 });
 ```
 
+`GetMinSize` of the resizers calculates the min size a partition can be shrunk to without writing any changes. It
+checks the file system and plans the shrink the same way as when resizing:
+- Fast File System: number of blocks used.
+- PFS3: number of blocks used and the reserved area, which keeps its size. A nearly empty partition can therefore
+  have a min size much larger than its files.
+- Smart File System: number of blocks used and contiguous free blocks for bitmap and admin spaces.
+
+For fragmented PFS3 and Smart File System partitions, a size slightly smaller than min size can be possible and a
+size slightly larger can fail, so use `DryRun` before resizing. A partition shrunk to its min size has little or no
+free space left.
+
+Example of shrinking second partition to its min size with 10% extra space:
+
+```c#
+var minSize = await Pfs3Resizer.GetMinSize(stream, 2);
+if (minSize.Success)
+{
+    var partitionBlock = minSize.PartitionBlock;
+    var cylinders = Math.Min(minSize.MinCylinders + minSize.MinCylinders / 10 + 1,
+        partitionBlock.HighCyl - partitionBlock.LowCyl + 1);
+    var result = await Pfs3Resizer.Resize(stream, 2, new PartitionResizeOptions
+    {
+        NewHighCyl = partitionBlock.LowCyl + cylinders - 1
+    });
+}
+```
+
 Example of getting cylinders available for resizing a partition:
 
 ```c#

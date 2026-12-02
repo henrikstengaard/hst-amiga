@@ -36,6 +36,99 @@ namespace Hst.Amiga.FileSystems.FastFileSystem.Resizer
             PartitionOperation.Resize(stream, FastFileSystemPartition.Instance, partitionNumber, options,
                 cancellationToken);
 
+        /// <summary>
+        /// Get min size partition can be shrunk to. File system is checked first and nothing is written. Min size is
+        /// the same, if low cylinder of partition is changed as well. A partition shrunk to min size has little or no
+        /// free space left.
+        /// </summary>
+        /// <param name="stream">Stream with disk containing rigid disk block.</param>
+        /// <param name="partitionNumber">Partition number starting from 1.</param>
+        /// <param name="cancellationToken">Cancellation token.</param>
+        public static Task<PartitionMinSizeResult> GetMinSize(Stream stream, int partitionNumber,
+            CancellationToken cancellationToken = default) =>
+            PartitionOperation.GetMinSize(stream, FastFileSystemPartition.Instance, partitionNumber, cancellationToken);
+
+        internal static async Task<uint> GetMinCylinders(Stream stream, PartitionBlock partitionBlock,
+            CancellationToken cancellationToken)
+        {
+            var volume = DoctorVolume.Open(stream, partitionBlock);
+            var io = new PartitionBlockIo(stream, volume.PartitionStartOffset, volume.BlockSize, cancellationToken);
+            var dosType = await ReadDosType(io, partitionBlock);
+            var walker = new FastFileSystemBlockWalker(io, dosType, volume.RootBlock, volume.Blocks);
+            var usedBlocks = await FindUsedBlocks(walker, new BitArray((int)volume.Blocks), volume.Reserved,
+                cancellationToken);
+
+            bool Fits(uint cylinders)
+            {
+                var blocks = OpenResized(stream, partitionBlock, cylinders, dosType).Blocks;
+                return blocks > volume.Reserved + 2 &&
+                       CalculateRequiredBlocks(usedBlocks, blocks, volume.BlockSize).Required <=
+                       blocks - volume.Reserved;
+            }
+
+            var tooSmall = 0U;
+            var min = partitionBlock.HighCyl - partitionBlock.LowCyl + 1;
+            while (min - tooSmall > 1)
+            {
+                var middle = tooSmall + (min - tooSmall) / 2;
+                if (Fits(middle))
+                {
+                    min = middle;
+                }
+                else
+                {
+                    tooSmall = middle;
+                }
+            }
+
+            return min;
+        }
+
+        private static DoctorVolume OpenResized(Stream stream, PartitionBlock partitionBlock, uint cylinders,
+            uint dosType) =>
+            DoctorVolume.Open(stream, partitionBlock.LowCyl, partitionBlock.LowCyl + cylinders - 1,
+                partitionBlock.Surfaces, partitionBlock.BlocksPerTrack, partitionBlock.Reserved,
+                partitionBlock.BlockSize, partitionBlock.FileSystemBlockSize, dosType);
+
+        /// <summary>
+        /// Find blocks used by entries and data, excl. root and bitmap blocks. Returns number of blocks used.
+        /// </summary>
+        private static async Task<long> FindUsedBlocks(FastFileSystemBlockWalker walker, BitArray used, uint reserved,
+            CancellationToken cancellationToken)
+        {
+            long usedBlocks = 0;
+            await walker.Walk(block =>
+            {
+                if (block < reserved || used[(int)block])
+                {
+                    throw new PartitionOperationException(
+                        $"Block {block} is used more than once or in reserved area, run doctor to repair");
+                }
+
+                used[(int)block] = true;
+                usedBlocks++;
+            }, null, cancellationToken);
+            return usedBlocks;
+        }
+
+        /// <summary>
+        /// Calculate bitmap blocks, bitmap extension blocks and total blocks required incl. root block for volume
+        /// with number of blocks.
+        /// </summary>
+        private static (int BitmapCount, int ExtensionCount, long Required) CalculateRequiredBlocks(long usedBlocks,
+            uint blocks, int blockSize)
+        {
+            var bitmapBitsPerBlock = (blockSize / 4 - 1) * 32;
+            var bitmapPointersPerExtensionBlock = blockSize / 4 - 1;
+            var bitmapCount = (int)((blocks + (long)bitmapBitsPerBlock - 1) / bitmapBitsPerBlock);
+            var extensionCount = bitmapCount > Constants.BM_SIZE
+                ? (bitmapCount - Constants.BM_SIZE + bitmapPointersPerExtensionBlock - 1) /
+                  bitmapPointersPerExtensionBlock
+                : 0;
+
+            return (bitmapCount, extensionCount, usedBlocks + 1 + bitmapCount + extensionCount);
+        }
+
         internal static async Task ResizeInPlace(Stream stream, PartitionBlock partitionBlock, uint newCylinders,
             bool dryRun, IList<string> messages, IProgress<PartitionOperationProgress> progress,
             CancellationToken cancellationToken)
@@ -45,9 +138,7 @@ namespace Hst.Amiga.FileSystems.FastFileSystem.Resizer
             var io = new PartitionBlockIo(stream, oldVolume.PartitionStartOffset, blockSize, cancellationToken);
             var dosType = await ReadDosType(io, partitionBlock);
 
-            var newVolume = DoctorVolume.Open(stream, partitionBlock.LowCyl, partitionBlock.LowCyl + newCylinders - 1,
-                partitionBlock.Surfaces, partitionBlock.BlocksPerTrack, partitionBlock.Reserved,
-                partitionBlock.BlockSize, partitionBlock.FileSystemBlockSize, dosType);
+            var newVolume = OpenResized(stream, partitionBlock, newCylinders, dosType);
 
             var reserved = oldVolume.Reserved;
             var oldBlocks = oldVolume.Blocks;
@@ -64,30 +155,12 @@ namespace Hst.Amiga.FileSystems.FastFileSystem.Resizer
             /* pass 1: find blocks used */
             var walker = new FastFileSystemBlockWalker(io, dosType, oldRoot, oldBlocks);
             var used = new BitArray((int)maxBlocks);
-            long usedBlocks = 0;
-            await walker.Walk(block =>
-            {
-                if (block < reserved || used[(int)block])
-                {
-                    throw new PartitionOperationException(
-                        $"Block {block} is used more than once or in reserved area, run doctor to repair");
-                }
-
-                used[(int)block] = true;
-                usedBlocks++;
-            }, null, cancellationToken);
+            var usedBlocks = await FindUsedBlocks(walker, used, reserved, cancellationToken);
 
             /* calculate bitmap blocks for new size */
-            var bitmapLongsPerBlock = blockSize / 4 - 1;
-            var bitmapBitsPerBlock = bitmapLongsPerBlock * 32;
+            var bitmapBitsPerBlock = (blockSize / 4 - 1) * 32;
             var bitmapPointersPerExtensionBlock = blockSize / 4 - 1;
-            var bitmapCount = (int)((newBlocks + (long)bitmapBitsPerBlock - 1) / bitmapBitsPerBlock);
-            var extensionCount = bitmapCount > Constants.BM_SIZE
-                ? (bitmapCount - Constants.BM_SIZE + bitmapPointersPerExtensionBlock - 1) /
-                  bitmapPointersPerExtensionBlock
-                : 0;
-
-            var required = usedBlocks + 1 + bitmapCount + extensionCount;
+            var (bitmapCount, extensionCount, required) = CalculateRequiredBlocks(usedBlocks, newBlocks, blockSize);
             var available = newBlocks - reserved;
             if (required > available)
             {

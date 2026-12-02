@@ -75,5 +75,9 @@ namespace Hst.Amiga.FileSystems.Pfs3.Resizer
             CancellationToken cancellationToken) =>
             Pfs3Resizer.ResizeInPlace(stream, partitionBlock, newCylinders, dryRun, messages, progress,
                 cancellationToken);
+
+        public Task<uint> GetMinCylinders(Stream stream, PartitionBlock partitionBlock, IList<string> messages,
+            CancellationToken cancellationToken) =>
+            Pfs3Resizer.GetMinCylinders(stream, partitionBlock, messages, cancellationToken);
     }
 }

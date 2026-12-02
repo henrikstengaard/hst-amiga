@@ -42,5 +42,12 @@ namespace Hst.Amiga.RigidDiskBlocks.Partitioning
         Task ResizeInPlace(Stream stream, PartitionBlock partitionBlock, uint newCylinders, bool dryRun,
             IList<string> messages, IProgress<PartitionOperationProgress> progress,
             CancellationToken cancellationToken);
+
+        /// <summary>
+        /// Get min number of cylinders file system in partition can be shrunk to without writing any changes. Returns
+        /// current number of cylinders, if file system can't be shrunk.
+        /// </summary>
+        Task<uint> GetMinCylinders(Stream stream, PartitionBlock partitionBlock, IList<string> messages,
+            CancellationToken cancellationToken);
     }
 }

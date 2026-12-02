@@ -181,6 +181,35 @@ namespace Hst.Amiga.RigidDiskBlocks.Partitioning
             return result;
         }
 
+        public static async Task<PartitionMinSizeResult> GetMinSize(Stream stream, IPartitionFileSystem fileSystem,
+            int partitionNumber, CancellationToken cancellationToken)
+        {
+            if (stream == null) throw new ArgumentNullException(nameof(stream));
+
+            var result = new PartitionMinSizeResult();
+
+            try
+            {
+                var rigidDiskBlock = await ReadRigidDiskBlock(stream);
+                var partitionBlock = GetPartitionBlock(rigidDiskBlock, partitionNumber, fileSystem);
+                result.PartitionBlock = partitionBlock;
+
+                await CheckFileSystem(stream, fileSystem, partitionBlock, "before calculating min size",
+                    cancellationToken);
+
+                result.MinCylinders = await fileSystem.GetMinCylinders(stream, partitionBlock, result.Messages,
+                    cancellationToken);
+                result.MinSize = result.MinCylinders * PartitionGeometry.GetCylinderSize(partitionBlock);
+            }
+            catch (PartitionOperationException e)
+            {
+                result.Errors.Add(e.Message);
+            }
+
+            result.Success = result.Errors.Count == 0;
+            return result;
+        }
+
         private static void ReportPhase(IProgress<PartitionOperationProgress> progress,
             PartitionOperationPhase phase) => progress?.Report(new PartitionOperationProgress(phase));
 

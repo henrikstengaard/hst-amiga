@@ -70,6 +70,10 @@ namespace Hst.Amiga.FileSystems.SmartFileSystem.Resizer
             SmartFileSystemResizer.ResizeInPlace(stream, partitionBlock, newCylinders, dryRun, messages,
                 progress, cancellationToken);
 
+        public Task<uint> GetMinCylinders(Stream stream, PartitionBlock partitionBlock, IList<string> messages,
+            CancellationToken cancellationToken) =>
+            SmartFileSystemResizer.GetMinCylinders(stream, partitionBlock, messages, cancellationToken);
+
         /// <summary>
         /// Set first and last byte in root block and update checksum.
         /// </summary>

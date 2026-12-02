@@ -48,5 +48,9 @@ namespace Hst.Amiga.FileSystems.FastFileSystem.Resizer
             CancellationToken cancellationToken) =>
             FastFileSystemResizer.ResizeInPlace(stream, partitionBlock, newCylinders, dryRun, messages,
                 progress, cancellationToken);
+
+        public Task<uint> GetMinCylinders(Stream stream, PartitionBlock partitionBlock, IList<string> messages,
+            CancellationToken cancellationToken) =>
+            FastFileSystemResizer.GetMinCylinders(stream, partitionBlock, cancellationToken);
     }
 }
