@@ -42,6 +42,7 @@ namespace Hst.Amiga.RigidDiskBlocks.Partitioning
                 ValidateLocation(rigidDiskBlock, partitionBlock, newLowCyl, (uint)newHighCyl);
                 ValidateRigidDiskBlockCylinders(stream, rigidDiskBlock, partitionBlock, newLowCyl, (uint)newHighCyl);
 
+                ReportPhase(options.Progress, PartitionOperationPhase.CheckBefore);
                 await CheckFileSystem(stream, fileSystem, partitionBlock, "before move", cancellationToken);
 
                 result.Messages.Add(
@@ -55,11 +56,14 @@ namespace Hst.Amiga.RigidDiskBlocks.Partitioning
 
                 if (newLowCyl != lowCyl)
                 {
-                    await MoveData(stream, fileSystem, partitionBlock, newLowCyl, cancellationToken);
+                    await MoveData(stream, fileSystem, partitionBlock, newLowCyl, options.Progress,
+                        cancellationToken);
                 }
 
+                ReportPhase(options.Progress, PartitionOperationPhase.WriteRigidDiskBlock);
                 await RigidDiskBlockUpdater.Write(stream, rigidDiskBlock);
 
+                ReportPhase(options.Progress, PartitionOperationPhase.CheckAfter);
                 await CheckAfter(stream, fileSystem, partitionBlock, result, cancellationToken);
             }
             catch (PartitionOperationException e)
@@ -111,6 +115,7 @@ namespace Hst.Amiga.RigidDiskBlocks.Partitioning
 
                 ValidateRigidDiskBlockCylinders(stream, rigidDiskBlock, partitionBlock, newLowCyl, newHighCyl);
 
+                ReportPhase(options.Progress, PartitionOperationPhase.CheckBefore);
                 await CheckFileSystem(stream, fileSystem, partitionBlock, "before resize", cancellationToken);
 
                 result.Messages.Add(
@@ -120,8 +125,9 @@ namespace Hst.Amiga.RigidDiskBlocks.Partitioning
                 {
                     if (newCylinders != cylinders)
                     {
+                        ReportPhase(options.Progress, PartitionOperationPhase.ResizeFileSystem);
                         await fileSystem.ResizeInPlace(stream, partitionBlock, newCylinders, true, result.Messages,
-                            cancellationToken);
+                            options.Progress, cancellationToken);
                     }
 
                     result.Success = true;
@@ -133,31 +139,37 @@ namespace Hst.Amiga.RigidDiskBlocks.Partitioning
                     // expand: move partition to new low cylinder first, then expand file system in place
                     if (newLowCyl != lowCyl)
                     {
-                        await MoveData(stream, fileSystem, partitionBlock, newLowCyl, cancellationToken);
+                        await MoveData(stream, fileSystem, partitionBlock, newLowCyl, options.Progress,
+                            cancellationToken);
                     }
 
                     if (newCylinders != cylinders)
                     {
+                        ReportPhase(options.Progress, PartitionOperationPhase.ResizeFileSystem);
                         await fileSystem.ResizeInPlace(stream, partitionBlock, newCylinders, false, result.Messages,
-                            cancellationToken);
+                            options.Progress, cancellationToken);
                         PartitionGeometry.SetCylinders(partitionBlock, partitionBlock.LowCyl, newHighCyl);
                     }
                 }
                 else
                 {
                     // shrink: shrink file system in place first, then move partition to new low cylinder
+                    ReportPhase(options.Progress, PartitionOperationPhase.ResizeFileSystem);
                     await fileSystem.ResizeInPlace(stream, partitionBlock, newCylinders, false, result.Messages,
-                        cancellationToken);
+                        options.Progress, cancellationToken);
                     PartitionGeometry.SetCylinders(partitionBlock, lowCyl, lowCyl + newCylinders - 1);
 
                     if (newLowCyl != lowCyl)
                     {
-                        await MoveData(stream, fileSystem, partitionBlock, newLowCyl, cancellationToken);
+                        await MoveData(stream, fileSystem, partitionBlock, newLowCyl, options.Progress,
+                            cancellationToken);
                     }
                 }
 
+                ReportPhase(options.Progress, PartitionOperationPhase.WriteRigidDiskBlock);
                 await RigidDiskBlockUpdater.Write(stream, rigidDiskBlock);
 
+                ReportPhase(options.Progress, PartitionOperationPhase.CheckAfter);
                 await CheckAfter(stream, fileSystem, partitionBlock, result, cancellationToken);
             }
             catch (PartitionOperationException e)
@@ -168,6 +180,9 @@ namespace Hst.Amiga.RigidDiskBlocks.Partitioning
             result.Success = result.Errors.Count == 0;
             return result;
         }
+
+        private static void ReportPhase(IProgress<PartitionOperationProgress> progress,
+            PartitionOperationPhase phase) => progress?.Report(new PartitionOperationProgress(phase));
 
         private static async Task<RigidDiskBlock> ReadRigidDiskBlock(Stream stream)
         {
@@ -307,7 +322,8 @@ namespace Hst.Amiga.RigidDiskBlocks.Partitioning
         /// Move data of partition to new low cylinder and update partition block with new location.
         /// </summary>
         private static async Task MoveData(Stream stream, IPartitionFileSystem fileSystem,
-            PartitionBlock partitionBlock, uint newLowCyl, CancellationToken cancellationToken)
+            PartitionBlock partitionBlock, uint newLowCyl, IProgress<PartitionOperationProgress> progress,
+            CancellationToken cancellationToken)
         {
             var cylinders = partitionBlock.HighCyl - partitionBlock.LowCyl + 1;
             var sourceOffset = PartitionGeometry.GetStartOffset(partitionBlock);
@@ -315,7 +331,8 @@ namespace Hst.Amiga.RigidDiskBlocks.Partitioning
             var destinationOffset = newLowCyl * PartitionGeometry.GetCylinderSize(partitionBlock);
 
             await BlockCopier.Copy(stream, sourceOffset, destinationOffset, size,
-                cancellationToken: cancellationToken);
+                cancellationToken: cancellationToken,
+                progress: new PartitionCopyProgress(progress, PartitionOperationPhase.MoveData, size));
 
             PartitionGeometry.SetCylinders(partitionBlock, newLowCyl, newLowCyl + cylinders - 1);
 

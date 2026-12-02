@@ -42,7 +42,8 @@ namespace Hst.Amiga.FileSystems.Pfs3.Resizer
             PartitionOperation.Resize(stream, Pfs3Partition.Instance, partitionNumber, options, cancellationToken);
 
         internal static async Task ResizeInPlace(Stream stream, PartitionBlock partitionBlock, uint newCylinders,
-            bool dryRun, IList<string> messages, CancellationToken cancellationToken)
+            bool dryRun, IList<string> messages, IProgress<PartitionOperationProgress> progress,
+            CancellationToken cancellationToken)
         {
             if (partitionBlock.BlockSize != SectorSize)
             {
@@ -611,12 +612,15 @@ namespace Hst.Amiga.FileSystems.Pfs3.Resizer
             SetUInt32(root, 0x54, newTotal);
 
             /* write relocated data, destination blocks are free */
+            var copyProgress = new PartitionCopyProgress(progress, PartitionOperationPhase.ResizeFileSystem,
+                moves.Sum(x => (long)x.Count) * SectorSize);
             foreach (var move in moves)
             {
                 for (uint offset = 0; offset < move.Count; offset += CopyChunkBlocks)
                 {
                     var count = (int)Math.Min(CopyChunkBlocks, move.Count - offset);
                     await io.Copy(move.Source + offset, move.Destination + offset, count);
+                    copyProgress.Add((long)count * SectorSize);
                 }
             }
 

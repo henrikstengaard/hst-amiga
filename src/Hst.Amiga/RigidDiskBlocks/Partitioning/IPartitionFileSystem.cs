@@ -1,5 +1,6 @@
 namespace Hst.Amiga.RigidDiskBlocks.Partitioning
 {
+    using System;
     using System.Collections.Generic;
     using System.IO;
     using System.Threading;
@@ -36,8 +37,10 @@ namespace Hst.Amiga.RigidDiskBlocks.Partitioning
         /// of file system, partition keeps low cylinder. Blocks after the current end of partition up to the new size
         /// are available for file system, when expanding. Dry run plans the resize and throws
         /// PartitionOperationException, if resize is not possible, but doesn't write any changes.
+        /// Progress reports bytes of data relocated.
         /// </summary>
         Task ResizeInPlace(Stream stream, PartitionBlock partitionBlock, uint newCylinders, bool dryRun,
-            IList<string> messages, CancellationToken cancellationToken);
+            IList<string> messages, IProgress<PartitionOperationProgress> progress,
+            CancellationToken cancellationToken);
     }
 }

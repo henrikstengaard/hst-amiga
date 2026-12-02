@@ -1,5 +1,7 @@
 namespace Hst.Amiga.RigidDiskBlocks.Partitioning
 {
+    using System;
+
     /// <summary>
     /// Options for moving a partition to a new location within the rigid disk block.
     /// </summary>
@@ -21,5 +23,11 @@ namespace Hst.Amiga.RigidDiskBlocks.Partitioning
         /// Validate and plan the move without writing any changes.
         /// </summary>
         public bool DryRun { get; set; }
+
+        /// <summary>
+        /// Optional progress reporting phase and number of bytes copied. It's called while the disk is being
+        /// changed, so it must not throw exceptions.
+        /// </summary>
+        public IProgress<PartitionOperationProgress> Progress { get; set; }
     }
 }

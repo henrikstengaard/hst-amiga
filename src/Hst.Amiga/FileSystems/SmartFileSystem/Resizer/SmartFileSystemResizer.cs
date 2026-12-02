@@ -36,7 +36,8 @@ namespace Hst.Amiga.FileSystems.SmartFileSystem.Resizer
                 cancellationToken);
 
         internal static async Task ResizeInPlace(Stream stream, PartitionBlock partitionBlock, uint newCylinders,
-            bool dryRun, IList<string> messages, CancellationToken cancellationToken)
+            bool dryRun, IList<string> messages, IProgress<PartitionOperationProgress> progress,
+            CancellationToken cancellationToken)
         {
             var geometry = SmartFileSystemHelper.GetGeometry(partitionBlock);
             var blockSize = geometry.BlockSize;
@@ -524,12 +525,15 @@ namespace Hst.Amiga.FileSystems.SmartFileSystem.Resizer
             }
 
             /* write relocated data, destination blocks are free */
+            var copyProgress = new PartitionCopyProgress(progress, PartitionOperationPhase.ResizeFileSystem,
+                moves.Sum(x => (long)x.Count) * blockSize);
             foreach (var move in moves)
             {
                 for (uint offset = 0; offset < move.Count; offset += CopyChunkBlocks)
                 {
                     var count = (int)Math.Min(CopyChunkBlocks, move.Count - offset);
                     await io.Copy(move.Source + offset, move.Destination + offset, count);
+                    copyProgress.Add((long)count * blockSize);
                 }
             }
 

@@ -1,5 +1,6 @@
 namespace Hst.Amiga.FileSystems.Pfs3.Resizer
 {
+    using System;
     using System.Collections.Generic;
     using System.IO;
     using System.Linq;
@@ -70,7 +71,9 @@ namespace Hst.Amiga.FileSystems.Pfs3.Resizer
             Task.CompletedTask;
 
         public Task ResizeInPlace(Stream stream, PartitionBlock partitionBlock, uint newCylinders, bool dryRun,
-            IList<string> messages, CancellationToken cancellationToken) =>
-            Pfs3Resizer.ResizeInPlace(stream, partitionBlock, newCylinders, dryRun, messages, cancellationToken);
+            IList<string> messages, IProgress<PartitionOperationProgress> progress,
+            CancellationToken cancellationToken) =>
+            Pfs3Resizer.ResizeInPlace(stream, partitionBlock, newCylinders, dryRun, messages, progress,
+                cancellationToken);
     }
 }

@@ -74,6 +74,7 @@ Both mover and resizer:
   is changed.
 - check the file system with the doctor after the operation. Errors found are returned in the result.
 - support dry run, which validates and plans the operation without writing any changes.
+- optionally report progress with `Progress`.
 
 Moving and resizing changes the disk in place and is not crash safe. Make a backup of the disk first and run
 with `DryRun` to see if the operation is possible.
@@ -87,6 +88,19 @@ if (!result.Success)
 {
     Console.WriteLine(string.Join(Environment.NewLine, result.Errors));
 }
+```
+
+Example of moving second partition with progress. `BytesTotal` is 0 for phases without data to copy, e.g. checking
+the file system:
+
+```c#
+var result = await FastFileSystemMover.Move(stream, 2, new PartitionMoveOptions
+{
+    NewLowCyl = 1200,
+    Progress = new Progress<PartitionOperationProgress>(x => Console.WriteLine(x.BytesTotal > 0
+        ? $"{x.Phase}: {x.BytesProcessed} of {x.BytesTotal} bytes"
+        : $"{x.Phase}"))
+});
 ```
 
 Example of expanding rigid disk block to the size of the disk and expanding last partition to the end of disk,

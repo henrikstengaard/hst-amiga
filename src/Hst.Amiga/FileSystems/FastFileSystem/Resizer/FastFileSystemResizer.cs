@@ -37,7 +37,8 @@ namespace Hst.Amiga.FileSystems.FastFileSystem.Resizer
                 cancellationToken);
 
         internal static async Task ResizeInPlace(Stream stream, PartitionBlock partitionBlock, uint newCylinders,
-            bool dryRun, IList<string> messages, CancellationToken cancellationToken)
+            bool dryRun, IList<string> messages, IProgress<PartitionOperationProgress> progress,
+            CancellationToken cancellationToken)
         {
             var oldVolume = DoctorVolume.Open(stream, partitionBlock);
             var blockSize = oldVolume.BlockSize;
@@ -288,9 +289,13 @@ namespace Hst.Amiga.FileSystems.FastFileSystem.Resizer
             }
 
             /* write relocated blocks not changed, e.g. data blocks. destination blocks are free */
-            foreach (var entry in map.Where(x => !changed.ContainsKey(x.Value)).OrderBy(x => x.Key))
+            var copies = map.Where(x => !changed.ContainsKey(x.Value)).OrderBy(x => x.Key).ToList();
+            var copyProgress = new PartitionCopyProgress(progress, PartitionOperationPhase.ResizeFileSystem,
+                (long)copies.Count * blockSize);
+            foreach (var entry in copies)
             {
                 await io.Copy(entry.Key, entry.Value);
+                copyProgress.Add(blockSize);
             }
 
             /* write changed blocks, root block is written last */
