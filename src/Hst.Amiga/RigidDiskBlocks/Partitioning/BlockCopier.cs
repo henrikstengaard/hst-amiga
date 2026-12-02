@@ -18,10 +18,11 @@ namespace Hst.Amiga.RigidDiskBlocks.Partitioning
         /// <summary>
         /// Copy length bytes from source offset to destination offset. Chunks are copied from the end when
         /// destination is after source and from the start when destination is before source, so overlapping
-        /// areas are copied correctly.
+        /// areas are copied correctly. Progress reports total number of bytes copied after each chunk.
         /// </summary>
         public static async Task Copy(Stream stream, long sourceOffset, long destinationOffset, long length,
-            int bufferSize = DefaultBufferSize, CancellationToken cancellationToken = default)
+            int bufferSize = DefaultBufferSize, CancellationToken cancellationToken = default,
+            IProgress<long> progress = null)
         {
             if (stream == null) throw new ArgumentNullException(nameof(stream));
             if (sourceOffset < 0) throw new ArgumentOutOfRangeException(nameof(sourceOffset));
@@ -52,6 +53,7 @@ namespace Hst.Amiga.RigidDiskBlocks.Partitioning
                 await stream.WriteAsync(buffer, 0, chunk, cancellationToken);
 
                 remaining -= chunk;
+                progress?.Report(length - remaining);
             }
 
             await stream.FlushAsync(cancellationToken);

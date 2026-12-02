@@ -22,6 +22,12 @@ namespace Hst.Amiga.FileSystems.Pfs3.Resizer
     {
         private const int SectorSize = 512;
         private const int CopyChunkBlocks = 2048;
+
+        /// <summary>
+        /// Number of reserved blocks is not allowed to be larger than 1/8 of number of blocks in volume.
+        /// </summary>
+        private const int MinBlocksPerReservedBlock = 8;
+
         private const int OffsetRootBitmapIndex = 0x60;
         private const int OffsetRootSmallIndexBlocks = OffsetRootBitmapIndex + (Constants.MAXSMALLBITMAPINDEX + 1) * 4;
         private const int OffsetExtensionSuperIndex = 0x40;
@@ -41,17 +47,67 @@ namespace Hst.Amiga.FileSystems.Pfs3.Resizer
             PartitionResizeOptions options, CancellationToken cancellationToken = default) =>
             PartitionOperation.Resize(stream, Pfs3Partition.Instance, partitionNumber, options, cancellationToken);
 
-        internal static async Task ResizeInPlace(Stream stream, PartitionBlock partitionBlock, uint newCylinders,
-            bool dryRun, IList<string> messages, CancellationToken cancellationToken)
+        /// <summary>
+        /// Get min size partition can be shrunk to. File system is checked first and nothing is written. Min size is
+        /// the same, if low cylinder of partition is changed as well. A partition shrunk to min size has little or no
+        /// free space left. Deleted
+        /// files in the area cut off are removed, when shrinking.
+        /// </summary>
+        /// <param name="stream">Stream with disk containing rigid disk block.</param>
+        /// <param name="partitionNumber">Partition number starting from 1.</param>
+        /// <param name="cancellationToken">Cancellation token.</param>
+        public static Task<PartitionMinSizeResult> GetMinSize(Stream stream, int partitionNumber,
+            CancellationToken cancellationToken = default) =>
+            PartitionOperation.GetMinSize(stream, Pfs3Partition.Instance, partitionNumber, cancellationToken);
+
+        internal static async Task<uint> GetMinCylinders(Stream stream, PartitionBlock partitionBlock,
+            IList<string> messages, CancellationToken cancellationToken)
+        {
+            ValidateBlockSize(partitionBlock);
+
+            var io = new PartitionBlockIo(stream, PartitionGeometry.GetStartOffset(partitionBlock), SectorSize,
+                cancellationToken, true);
+
+            /* blocks free and reserved area are verified by doctor */
+            var root = await io.Read(Constants.ROOTBLOCK);
+            var lastReserved = GetUInt32(root, 0x34);
+            var blocksFree = GetUInt32(root, 0x44);
+            var totalBlocks = PartitionGeometry.GetSize(partitionBlock) / SectorSize;
+            var minBlocks = Math.Max(totalBlocks - blocksFree,
+                CalculateReservedSize(lastReserved, GetUInt32(root, 0x38), GetUInt16(root, 0x40)) *
+                MinBlocksPerReservedBlock);
+            var blocksPerCylinder = PartitionGeometry.GetCylinderSize(partitionBlock) / SectorSize;
+
+            return await PartitionMinSizeFinder.Find((minBlocks + blocksPerCylinder - 1) / blocksPerCylinder,
+                partitionBlock.HighCyl - partitionBlock.LowCyl + 1,
+                cylinders => ResizeInPlace(io, partitionBlock, cylinders, true, new List<string>(), null), messages);
+        }
+
+        private static void ValidateBlockSize(PartitionBlock partitionBlock)
         {
             if (partitionBlock.BlockSize != SectorSize)
             {
                 throw new PartitionOperationException(
                     $"Resizing PFS3 partition with block size {partitionBlock.BlockSize} is not supported");
             }
+        }
 
-            var io = new PartitionBlockIo(stream, PartitionGeometry.GetStartOffset(partitionBlock), SectorSize,
-                cancellationToken);
+        private static long CalculateReservedSize(uint lastReserved, uint firstReserved, int resBlkSize) =>
+            lastReserved / (uint)(resBlkSize / SectorSize) - firstReserved + 1;
+
+        internal static Task ResizeInPlace(Stream stream, PartitionBlock partitionBlock, uint newCylinders,
+            bool dryRun, IList<string> messages, IProgress<PartitionOperationProgress> progress,
+            CancellationToken cancellationToken)
+        {
+            ValidateBlockSize(partitionBlock);
+
+            return ResizeInPlace(new PartitionBlockIo(stream, PartitionGeometry.GetStartOffset(partitionBlock),
+                SectorSize, cancellationToken), partitionBlock, newCylinders, dryRun, messages, progress);
+        }
+
+        private static async Task ResizeInPlace(PartitionBlockIo io, PartitionBlock partitionBlock, uint newCylinders,
+            bool dryRun, IList<string> messages, IProgress<PartitionOperationProgress> progress)
+        {
             var oldTotalLong = PartitionGeometry.GetSize(partitionBlock) / SectorSize;
             var newTotalLong = newCylinders * PartitionGeometry.GetCylinderSize(partitionBlock) / SectorSize;
             if (newTotalLong > uint.MaxValue)
@@ -125,8 +181,8 @@ namespace Hst.Amiga.FileSystems.Pfs3.Resizer
                     $"New size of {newTotal} blocks is larger than max size of {maxDiskSize} blocks for PFS3 volume formatted with {resBlkSize} bytes reserved blocks{(superIndex ? string.Empty : " without super index")}");
             }
 
-            var reservedSize = lastReserved / resCluster - firstReserved + 1;
-            if (newTotal <= bitmapStart || reservedSize > newTotal / 8)
+            var reservedSize = CalculateReservedSize(lastReserved, firstReserved, resBlkSize);
+            if (newTotal <= bitmapStart || reservedSize > newTotal / MinBlocksPerReservedBlock)
             {
                 throw new PartitionOperationException(
                     $"New size of {newTotal} blocks is too small for PFS3 reserved area of {lastReserved + 1} blocks");
@@ -611,12 +667,15 @@ namespace Hst.Amiga.FileSystems.Pfs3.Resizer
             SetUInt32(root, 0x54, newTotal);
 
             /* write relocated data, destination blocks are free */
+            var copyProgress = new PartitionCopyProgress(progress, PartitionOperationPhase.ResizeFileSystem,
+                moves.Sum(x => (long)x.Count) * SectorSize);
             foreach (var move in moves)
             {
                 for (uint offset = 0; offset < move.Count; offset += CopyChunkBlocks)
                 {
                     var count = (int)Math.Min(CopyChunkBlocks, move.Count - offset);
                     await io.Copy(move.Source + offset, move.Destination + offset, count);
+                    copyProgress.Add((long)count * SectorSize);
                 }
             }
 

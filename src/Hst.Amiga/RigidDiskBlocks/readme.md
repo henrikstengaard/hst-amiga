@@ -74,6 +74,7 @@ Both mover and resizer:
   is changed.
 - check the file system with the doctor after the operation. Errors found are returned in the result.
 - support dry run, which validates and plans the operation without writing any changes.
+- optionally report progress with `Progress`.
 
 Moving and resizing changes the disk in place and is not crash safe. Make a backup of the disk first and run
 with `DryRun` to see if the operation is possible.
@@ -87,6 +88,19 @@ if (!result.Success)
 {
     Console.WriteLine(string.Join(Environment.NewLine, result.Errors));
 }
+```
+
+Example of moving second partition with progress. `BytesTotal` is 0 for phases without data to copy, e.g. checking
+the file system:
+
+```c#
+var result = await FastFileSystemMover.Move(stream, 2, new PartitionMoveOptions
+{
+    NewLowCyl = 1200,
+    Progress = new Progress<PartitionOperationProgress>(x => Console.WriteLine(x.BytesTotal > 0
+        ? $"{x.Phase}: {x.BytesProcessed} of {x.BytesTotal} bytes"
+        : $"{x.Phase}"))
+});
 ```
 
 Example of expanding rigid disk block to the size of the disk and expanding last partition to the end of disk,
@@ -103,6 +117,33 @@ var result = await Pfs3Resizer.Resize(stream, partitionNumber, new PartitionResi
     NewHighCyl = cylinders - 1,
     RigidDiskBlockCylinders = cylinders
 });
+```
+
+`GetMinSize` of the resizers calculates the min size a partition can be shrunk to without writing any changes. It
+checks the file system and plans the shrink the same way as when resizing:
+- Fast File System: number of blocks used.
+- PFS3: number of blocks used and the reserved area, which keeps its size. A nearly empty partition can therefore
+  have a min size much larger than its files.
+- Smart File System: number of blocks used and contiguous free blocks for bitmap and admin spaces.
+
+For fragmented PFS3 and Smart File System partitions, a size slightly smaller than min size can be possible and a
+size slightly larger can fail, so use `DryRun` before resizing. A partition shrunk to its min size has little or no
+free space left.
+
+Example of shrinking second partition to its min size with 10% extra space:
+
+```c#
+var minSize = await Pfs3Resizer.GetMinSize(stream, 2);
+if (minSize.Success)
+{
+    var partitionBlock = minSize.PartitionBlock;
+    var cylinders = Math.Min(minSize.MinCylinders + minSize.MinCylinders / 10 + 1,
+        partitionBlock.HighCyl - partitionBlock.LowCyl + 1);
+    var result = await Pfs3Resizer.Resize(stream, 2, new PartitionResizeOptions
+    {
+        NewHighCyl = partitionBlock.LowCyl + cylinders - 1
+    });
+}
 ```
 
 Example of getting cylinders available for resizing a partition:

@@ -1,5 +1,7 @@
 namespace Hst.Amiga.RigidDiskBlocks.Partitioning
 {
+    using System;
+
     /// <summary>
     /// Options for resizing a partition and the file system within it. New cylinders must be within the cylinders
     /// available before and after the partition.
@@ -27,5 +29,11 @@ namespace Hst.Amiga.RigidDiskBlocks.Partitioning
         /// Validate and plan the resize without writing any changes.
         /// </summary>
         public bool DryRun { get; set; }
+
+        /// <summary>
+        /// Optional progress reporting phase and number of bytes copied. It's called while the disk is being
+        /// changed, so it must not throw exceptions.
+        /// </summary>
+        public IProgress<PartitionOperationProgress> Progress { get; set; }
     }
 }
