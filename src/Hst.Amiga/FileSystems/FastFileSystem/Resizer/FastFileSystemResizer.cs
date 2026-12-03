@@ -196,10 +196,16 @@ namespace Hst.Amiga.FileSystems.FastFileSystem.Resizer
 
             final[(int)newRoot] = true;
 
+            /* allocate free blocks after root block first, then free blocks before root block. blocks are never freed, so
+             * search continues after last block allocated instead of searching all blocks for each block allocated */
+            var nextAfterRoot = newRoot + 1;
+            var nextBeforeRoot = reserved;
+
             uint Allocate()
             {
-                for (var block = newRoot + 1; block < newBlocks; block++)
+                while (nextAfterRoot < newBlocks)
                 {
+                    var block = nextAfterRoot++;
                     if (!final[(int)block])
                     {
                         final[(int)block] = true;
@@ -207,8 +213,9 @@ namespace Hst.Amiga.FileSystems.FastFileSystem.Resizer
                     }
                 }
 
-                for (var block = reserved; block < newRoot; block++)
+                while (nextBeforeRoot < newRoot)
                 {
+                    var block = nextBeforeRoot++;
                     if (!final[(int)block])
                     {
                         final[(int)block] = true;
