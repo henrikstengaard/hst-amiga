@@ -1,5 +1,8 @@
 namespace Hst.Amiga.Tests.PartitioningTests;
 
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
 using System.Threading.Tasks;
 using FileSystems.FastFileSystem.Resizer;
 using RigidDiskBlocks;
@@ -97,6 +100,110 @@ public class GivenFastFileSystemResizer : PartitioningTestBase
         // assert - content is unchanged
         AssertSuccess(result);
         AssertSnapshotsEqual(expected, await Snapshot(stream, TestPartitionNumber));
+    }
+
+    [Theory]
+    [InlineData(TestFileSystem.Dos0)]
+    [InlineData(TestFileSystem.Dos3)]
+    [InlineData(TestFileSystem.Dos5)]
+    [InlineData(TestFileSystem.Dos7)]
+    public async Task When_ShrinkingPartitionWithFragmentedFreeSpace_Then_ContentIsUnchanged(
+        TestFileSystem fileSystem)
+    {
+        // arrange - disk almost filled with files of different sizes, where every other file is deleted
+        var stream = await CreateDisk(fileSystem);
+        await using (var volume = await Mount(stream, TestPartitionNumber))
+        {
+            for (var i = 0; i < 150; i++)
+            {
+                await WriteFile(volume, $"file{i}.bin", CreateTestData(1000 + i * 7919 % 100000, i));
+            }
+
+            for (var i = 0; i < 150; i += 2)
+            {
+                await volume.Delete($"file{i}.bin", true);
+            }
+
+            await volume.Flush();
+        }
+
+        var expected = await Snapshot(stream, TestPartitionNumber);
+
+        // act - shrink partition from 20 to 13 cylinders
+        var result = await FastFileSystemResizer.Resize(stream, TestPartitionNumber,
+            new PartitionResizeOptions { NewHighCyl = 42 });
+
+        // assert - blocks are relocated and content is unchanged
+        AssertSuccess(result);
+        Assert.DoesNotContain(result.Messages, x => x.Contains("relocate 0 blocks"));
+        Assert.Equal(75, expected.Count);
+        AssertSnapshotsEqual(expected, await Snapshot(stream, TestPartitionNumber));
+    }
+
+    [Fact]
+    public async Task When_ShrinkingPartitionWithLargeFile_Then_AdjacentBlocksAreCopiedTogether()
+    {
+        // arrange - disk with a 2 mb file after root block in the middle of partition
+        var stream = await CreateDisk(TestFileSystem.Dos3);
+        await using (var volume = await Mount(stream, TestPartitionNumber))
+        {
+            await WriteFile(volume, "large.bin", CreateTestData(2 * 1024 * 1024, 1));
+            await volume.Flush();
+        }
+
+        var expected = await Snapshot(stream, TestPartitionNumber);
+        var countingStream = new WriteCountingStream(stream);
+
+        // act - shrink partition to half the size
+        var result = await FastFileSystemResizer.Resize(countingStream, TestPartitionNumber,
+            new PartitionResizeOptions { NewHighCyl = 39 });
+
+        // assert - data is relocated with few writes of data blocks larger than a block, remaining writes are
+        // extension blocks, bitmap blocks and rigid disk block
+        AssertSuccess(result);
+        AssertSnapshotsEqual(expected, await Snapshot(stream, TestPartitionNumber));
+        var copies = countingStream.Writes.Where(x => x > 1024).ToList();
+        Assert.InRange(copies.Sum(), 1024 * 1024, 3 * 1024 * 1024);
+        Assert.InRange(copies.Count, 1, 10);
+        Assert.All(copies, x => Assert.True(x <= 1024 * 1024));
+        Assert.True(countingStream.Writes.Count < 200, $"{countingStream.Writes.Count} writes");
+    }
+
+    /// <summary>
+    /// Stream collecting size of each write.
+    /// </summary>
+    private class WriteCountingStream : Stream
+    {
+        private readonly Stream stream;
+
+        public WriteCountingStream(Stream stream)
+        {
+            this.stream = stream;
+        }
+
+        public List<int> Writes { get; } = new();
+
+        public override bool CanRead => true;
+        public override bool CanSeek => true;
+        public override bool CanWrite => true;
+        public override long Length => stream.Length;
+
+        public override long Position
+        {
+            get => stream.Position;
+            set => stream.Position = value;
+        }
+
+        public override void Flush() => stream.Flush();
+        public override int Read(byte[] buffer, int offset, int count) => stream.Read(buffer, offset, count);
+        public override long Seek(long offset, SeekOrigin origin) => stream.Seek(offset, origin);
+        public override void SetLength(long value) => stream.SetLength(value);
+
+        public override void Write(byte[] buffer, int offset, int count)
+        {
+            Writes.Add(count);
+            stream.Write(buffer, offset, count);
+        }
     }
 
     [Fact]
