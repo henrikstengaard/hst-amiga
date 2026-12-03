@@ -21,8 +21,12 @@ namespace Hst.Amiga.FileSystems.FastFileSystem.Resizer
     /// </summary>
     public static class FastFileSystemResizer
     {
-
         private const int OffsetChecksum = 0x14;
+
+        /// <summary>
+        /// Max size of blocks copied at a time.
+        /// </summary>
+        private const int CopyChunkSize = 1024 * 1024;
 
         /// <summary>
         /// Resize partition to new cylinders. File system is checked before and after the resize.
@@ -362,13 +366,13 @@ namespace Hst.Amiga.FileSystems.FastFileSystem.Resizer
             }
 
             /* write relocated blocks not changed, e.g. data blocks. destination blocks are free */
-            var copies = map.Where(x => !changed.ContainsKey(x.Value)).OrderBy(x => x.Key).ToList();
+            var copies = CreateCopies(map, changed, oldRoot, CopyChunkSize / blockSize);
             var copyProgress = new PartitionCopyProgress(progress, PartitionOperationPhase.ResizeFileSystem,
-                (long)copies.Count * blockSize);
-            foreach (var entry in copies)
+                copies.Sum(x => (long)x.Count) * blockSize);
+            foreach (var copy in copies)
             {
-                await io.Copy(entry.Key, entry.Value);
-                copyProgress.Add(blockSize);
+                await io.Copy(copy.Source, copy.Destination, copy.Count);
+                copyProgress.Add((long)copy.Count * blockSize);
             }
 
             /* write changed blocks, root block is written last */
@@ -395,6 +399,50 @@ namespace Hst.Amiga.FileSystems.FastFileSystem.Resizer
             }
 
             await io.Flush();
+        }
+
+        /// <summary>
+        /// Create copies of relocated blocks not changed, where adjacent blocks are copied together. Changed blocks
+        /// between them are copied as well, e.g. file extension blocks between data blocks of a file, as they are
+        /// written to the same destination blocks afterwards. Root block is never copied.
+        /// </summary>
+        private static List<(uint Source, uint Destination, int Count)> CreateCopies(
+            IReadOnlyDictionary<uint, uint> map, IReadOnlyDictionary<uint, byte[]> changed, uint oldRoot, int maxCount)
+        {
+            var copies = new List<(uint Source, uint Destination, int Count)>();
+
+            bool IsRelocatedTogether(uint source, uint destination, int from, int to)
+            {
+                for (var i = (uint)from; i < to; i++)
+                {
+                    if (source + i == oldRoot || !map.TryGetValue(source + i, out var mapped) ||
+                        mapped != destination + i)
+                    {
+                        return false;
+                    }
+                }
+
+                return true;
+            }
+
+            foreach (var entry in map.Where(x => !changed.ContainsKey(x.Value)).OrderBy(x => x.Key))
+            {
+                if (copies.Count > 0)
+                {
+                    var last = copies[copies.Count - 1];
+                    var distance = entry.Key - last.Source;
+                    if (distance < maxCount && entry.Value == last.Destination + distance &&
+                        IsRelocatedTogether(last.Source, last.Destination, last.Count, (int)distance))
+                    {
+                        copies[copies.Count - 1] = (last.Source, last.Destination, (int)distance + 1);
+                        continue;
+                    }
+                }
+
+                copies.Add((entry.Key, entry.Value, 1));
+            }
+
+            return copies;
         }
 
         /// <summary>
