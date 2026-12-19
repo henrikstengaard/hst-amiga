@@ -128,6 +128,33 @@
             this.CreationDate = date;
         }
 
+        /// <summary>
+        /// Change date, name and comment to the values read back from disk after dir entry is written, as dir entry
+        /// is kept in cache: date has a precision of 1/50 second and characters not in ISO-8859-1 are replaced.
+        /// </summary>
+        public void SetWritten()
+        {
+            var amigaDate = Amiga.DateHelper.ConvertToAmigaDate(CreationDate);
+            CreationDate = Amiga.DateHelper.ConvertToDate((ushort)amigaDate.Days, (ushort)amigaDate.Minutes,
+                (ushort)amigaDate.Ticks);
+            Name = ToWrittenText(Name);
+            comment = ToWrittenText(comment);
+        }
+
+        private static string ToWrittenText(string text)
+        {
+            for (var i = 0; i < (text?.Length ?? 0); i++)
+            {
+                if (text[i] > 255)
+                {
+                    var writtenText = AmigaTextHelper.GetString(AmigaTextHelper.GetBytes(text));
+                    return writtenText.Length == text.Length ? writtenText : text;
+                }
+            }
+
+            return text;
+        }
+
         public void SetProtection(byte prot)
         {
             this.protection = prot;

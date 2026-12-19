@@ -27,7 +27,7 @@
         {
             try
             {
-                await Pfs3Helper.Flush(g);
+                await Pfs3Helper.Unmount(g);
             }
             finally
             {
@@ -595,7 +595,7 @@
         {
             try
             {
-                AsyncHelper.RunSync(() => Pfs3Helper.Flush(g));
+                AsyncHelper.RunSync(() => Pfs3Helper.Unmount(g));
             }
             finally
             {

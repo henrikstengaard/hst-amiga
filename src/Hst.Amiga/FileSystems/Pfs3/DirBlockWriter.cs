@@ -38,6 +38,7 @@
                 }
                 
                 DirEntryWriter.Write(blockBytes, offset, next, dirEntry, g);
+                dirEntry.SetWritten();
                 offset += next;
                 
                 dirEntriesNo++;

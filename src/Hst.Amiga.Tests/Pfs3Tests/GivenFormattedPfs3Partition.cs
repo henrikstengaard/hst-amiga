@@ -616,7 +616,7 @@ public class GivenFormattedPfs3Disk : Pfs3TestBase
 
     [Fact]
     [Trait("Category", "PFS3")]
-    public async Task WhenCreate200FilesWriteDataAndSetCommentThenFilesExistDataMatchesAndCacheIsEmptyAfterFlushing()
+    public async Task WhenCreate200FilesWriteDataAndSetCommentThenFilesExistDataMatchesAndCacheIsLimitedAfterFlushing()
     {
         // arrange - data to write
         var data = new byte[4000];
@@ -691,20 +691,13 @@ public class GivenFormattedPfs3Disk : Pfs3TestBase
         // act - flush changes
         await pfs3Volume.Flush();
 
-        // assert - cache is empty
-        Assert.Empty(pfs3Volume.g.glob_lrudata.LRUarray);
-        Assert.Empty(pfs3Volume.g.glob_lrudata.LRUpool);
-        Assert.Empty(pfs3Volume.g.glob_lrudata.LRUqueue);
-        
-        // assert - volume is empty
+        // assert - unchanged blocks are kept in cache within its limit
+        var lruData = pfs3Volume.g.glob_lrudata;
+        Assert.Empty(lruData.LRUarray);
+        Assert.NotEmpty(lruData.LRUqueue);
+        Assert.True(lruData.LRUqueue.Count + lruData.LRUpool.Count <= lruData.poolsize);
+        Assert.DoesNotContain(lruData.LRUqueue, x => x.cblk.changeflag);
         Assert.Empty(pfs3Volume.g.currentvolume.anodechainlist);
-        Assert.Empty(pfs3Volume.g.currentvolume.anblks);
-        Assert.Empty(pfs3Volume.g.currentvolume.bmblks);
-        Assert.Empty(pfs3Volume.g.currentvolume.dirblks);
-        Assert.Empty(pfs3Volume.g.currentvolume.deldirblks);
-        Assert.Empty(pfs3Volume.g.currentvolume.bmindexblks);
-        Assert.Empty(pfs3Volume.g.currentvolume.indexblks);
-        Assert.Empty(pfs3Volume.g.currentvolume.superblks);
     }
 
     [Fact]

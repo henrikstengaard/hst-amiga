@@ -10,6 +10,11 @@
     {
         private const int MIN_BUFFERS = 10;
         private const int MAX_BUFFERS = 600;
+
+        /// <summary>
+        /// min number of blocks to cache (not in original pfs3, which is limited by memory of an amiga).
+        /// </summary>
+        private const int MIN_CACHED_BLOCKS = 2400;
         private const int NEW_LRU_ENTRIES = 5;
 
 /* Allocate LRU queue
@@ -36,6 +41,7 @@
             if (i == 30) i = 150;
             if (i < MIN_BUFFERS) i = MIN_BUFFERS;
             if (i > MAX_BUFFERS) i = MAX_BUFFERS;
+            if (i < MIN_CACHED_BLOCKS) i = MIN_CACHED_BLOCKS;
             g.NumBuffers = g.glob_lrudata.poolsize = i;
             g.uip = false;
             g.locknr = 1;
@@ -99,6 +105,25 @@
             Macro.LruAddHead(g.glob_lrudata.LRUqueue, blk);
         }
 
+        /// <summary>
+        /// Unlock all cached blocks except dir blocks referenced by open files. Original pfs3 unlocks blocks for each
+        /// packet it handles and restores references to blocks, that have been reused.
+        /// </summary>
+        /// <param name="g"></param>
+        public static void UnlockBlocks(globaldata g)
+        {
+            Macro.UnlockAll(g);
+
+            foreach (var entry in g.currentvolume.fileentries)
+            {
+                var dirblock = entry.ListEntry?.info?.file?.dirblock;
+                if (dirblock != null)
+                {
+                    Macro.Lock(dirblock, g);
+                }
+            }
+        }
+
         public static void FreeLRU(CachedBlock blk, globaldata g)
         {
 #if DEBUG
@@ -138,7 +163,8 @@
             */
             LinkedListNode<LruCachedBlock> lrunode;
             retry:
-            if (g.glob_lrudata.LRUpool.Count == 0)
+            if (g.glob_lrudata.LRUpool.Count == 0 &&
+                (g.glob_lrudata.useLruArray || g.glob_lrudata.LRUqueue.Count >= g.glob_lrudata.poolsize))
             {
                 for (lrunode = g.glob_lrudata.LRUqueue.Last; lrunode != null; lrunode = lrunode.Previous)
                     // for (lrunode = (struct lru_cachedblock *)g->glob_lrudata.LRUqueue.mlh_TailPred;
@@ -173,13 +199,14 @@
                     goto ready;
                 }
             }
-            else
+            else if (g.glob_lrudata.LRUpool.Count > 0)
             {
                 lrunode = Macro.HeadOf(g.glob_lrudata.LRUpool);
                 goto ready;
             }
 
-            // if lru array is not used, new entries are added directly to lru pool
+            // if lru array is not used, new entries are added directly to lru pool until pool size is reached
+            // or if all blocks are locked
             if (!g.glob_lrudata.useLruArray)
             {
                 for (j = 0; j < NEW_LRU_ENTRIES; j++)
