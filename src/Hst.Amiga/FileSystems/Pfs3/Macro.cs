@@ -49,7 +49,8 @@
             g.locknr++;
             if (g.locknr == ushort.MaxValue)
             {
-                g.locknr = 0;
+                // not 0, which is used by blocks that are not locked
+                g.locknr = 1;
             }
         }
         public static bool IsLocked(CachedBlock blk, globaldata g) => blk.used == g.locknr;

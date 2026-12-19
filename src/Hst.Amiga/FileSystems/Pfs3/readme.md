@@ -33,6 +33,40 @@ PFS3 adds cached anode, bitmap, bitmap index, index, dir, del dir and super bloc
 
 The linked lists have been replaced with dictionaries to improve speed determining if a block exists in cache.
 
+### Block cache grows to its size and is larger
+
+PFS3 allocates its LRU cached blocks when mounting. As use of LRU array is disabled, LRU pool starts empty and
+only 5 blocks were added at a time, when all cached blocks were locked. Otherwise the least recently used block was reused, so
+the cache stayed at a few blocks and directories larger than that were read and parsed again for each lookup.
+
+New LRU cached blocks are now added until the cache has its size. Cache size is at least 2400 blocks independent of number
+of buffers for the partition, where PFS3 uses 150 blocks for the default of 30 buffers and max 600 blocks, as memory
+isn't limited like on an Amiga.
+
+### Cached blocks are kept when flushing
+
+Flushing a volume freed all cached blocks, so they had to be read and parsed again after each flush. Cached blocks are now
+kept, when volume is flushed, and freed when volume is disposed. Like before, changes made to the partition by others, while
+it's mounted, are not supported.
+
+Dates, names and comments of dir entries are changed to the values read back from disk, when they are written: dates have a
+precision of 1/50 second and characters not in ISO-8859-1 are replaced.
+
+### Cached blocks are unlocked when flushing
+
+PFS3 unlocks all cached blocks for each packet it handles. This was not ported, so a block locked stayed locked until cached
+blocks were freed by flushing. Blocks are now unlocked when volume is flushed. Dir blocks of open files stay locked, where PFS3
+allows them to be reused and loads them again.
+
+### Index block marked changed when removing empty anode blocks
+
+PFS3 marks the index block changed, when removing the reference to an empty anode block. This was missing and the
+reference could remain on disk, if the index block was written before removing the anode block.
+
+### Dir entry names compared without upper casing each name
+
+Searching a directory compares names character by character instead of creating an upper cased copy of each name.
+
 ## Blocks
 
 See [Blocks](Blocks) page for details about blocks used by PFS3.

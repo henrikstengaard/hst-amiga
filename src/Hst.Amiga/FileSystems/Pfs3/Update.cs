@@ -814,6 +814,7 @@
                     }
 
                     index.IndexBlock.index[indexoffset] = 0;
+                    index.changeflag = true;
                 }
             }
 

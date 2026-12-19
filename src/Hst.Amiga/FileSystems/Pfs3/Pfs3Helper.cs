@@ -29,15 +29,31 @@
             return g;
         }
 
+        /// <summary>
+        /// Write changes to disk. Unchanged blocks are kept in cache.
+        /// </summary>
+        /// <param name="g"></param>
         public static async Task Flush(globaldata g)
         {
+            Lru.UnlockBlocks(g);
+
             if (g.stream.CanWrite)
             {
                 await Update.UpdateDisk(g);
             }
             
-            Volume.FreeVolumeResources(g.currentvolume, g);
+            g.currentvolume.anodechainlist.Clear();
             await Disk.Device(g).FlushAsync();
+        }
+
+        /// <summary>
+        /// Write changes to disk and free cached blocks.
+        /// </summary>
+        /// <param name="g"></param>
+        public static async Task Unmount(globaldata g)
+        {
+            await Flush(g);
+            Volume.FreeVolumeResources(g.currentvolume, g);
         }
 
         public static int CalculateBitmapBlocksCount(int bitmapsCount, globaldata g)

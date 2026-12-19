@@ -1018,7 +1018,7 @@
 #endif
                 
                 // entry = (struct direntry *)(&dirblock->blk.entries);
-                entry = blk.DirEntries.FirstOrDefault(x => AmigaTextHelper.ToUpper(x.Name, true) == intl_name);
+                entry = FindDirEntry(blk.DirEntries, intl_name);
                 found = entry != null;
 
                 /* scan block */
@@ -1088,6 +1088,49 @@
                 return false;
         }
 
+        /// <summary>
+        /// Find dir entry by name without allocating upper cased names of dir entries.
+        /// </summary>
+        /// <param name="dirEntries"></param>
+        /// <param name="upperName">Name in international upper case.</param>
+        /// <returns>Dir entry or null, if not found.</returns>
+        private static direntry FindDirEntry(IList<direntry> dirEntries, string upperName)
+        {
+            for (var i = 0; i < dirEntries.Count; i++)
+            {
+                var name = dirEntries[i].Name;
+                if (name.Length != upperName.Length)
+                {
+                    continue;
+                }
+
+                var j = 0;
+                while (j < name.Length && AmigaTextHelper.InternationalToUpper(name[j]) == upperName[j])
+                {
+                    j++;
+                }
+
+                if (j == name.Length)
+                {
+                    return dirEntries[i];
+                }
+            }
+
+            return null;
+        }
+
+        private static int GetUsedSpace(dirblock dirblock)
+        {
+            var dirEntries = dirblock.DirEntries;
+            var size = 0;
+            for (var i = 0; i < dirEntries.Count; i++)
+            {
+                size += dirEntries[i].Next;
+            }
+
+            return size;
+        }
+
 /* AddDirectoryEntry
  *
  * Add a directoryentry to a directory.
@@ -1132,7 +1175,7 @@
                     break;
 
                 var blk = blok.dirblock;
-                i = blk.DirEntries.Sum(x => x.Next);
+                i = GetUsedSpace(blk);
                 // entry = DirEntryReader.Read(blk.entries, 0);
                 //
                 // /* goto end of dirblock; i = aantal gebruikte bytes */
@@ -2356,7 +2399,7 @@
 
             /* goto end of dirblock */
             var blk = blok.dirblock;
-            i = blk.DirEntries.Sum(x => x.Next);
+            i = GetUsedSpace(blk);
 
             return needed + i + 1 <= Macro.DB_ENTRYSPACE(g);
         }
