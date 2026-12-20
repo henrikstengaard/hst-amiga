@@ -6,6 +6,7 @@ namespace Hst.Amiga.FileSystems.SmartFileSystem
     using Blocks;
     using Core.Converters;
     using RigidDiskBlocks;
+    using BlockCache = FastFileSystem.BlockCache;
     using BlockHelper = Blocks.BlockHelper;
 
     internal static class SmartFileSystemHelper
@@ -124,6 +125,7 @@ namespace Hst.Amiga.FileSystems.SmartFileSystem
             }
 
             volume.RovingPointer = CalculateRovingPointer(volume);
+            volume.BlockCache = new BlockCache(Volume.BlockCacheSize);
 
             return volume;
         }

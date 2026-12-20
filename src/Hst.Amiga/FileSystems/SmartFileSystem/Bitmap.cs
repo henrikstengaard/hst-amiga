@@ -7,7 +7,7 @@ namespace Hst.Amiga.FileSystems.SmartFileSystem
 
     /// <summary>
     /// Bitmap keeping track of free and used blocks, see fs/bitmap.c in smart file system source.
-    /// Bitmap blocks are kept in memory and written through on changes.
+    /// Bitmap blocks are kept in memory and written to block cache on changes.
     /// </summary>
     internal static class Bitmap
     {
@@ -57,6 +57,17 @@ namespace Hst.Amiga.FileSystems.SmartFileSystem
         }
 
         /// <summary>
+        /// Is block the first of 32 used blocks stored in the same long of bitmap, so searching for free blocks can skip
+        /// all of them.
+        /// </summary>
+        private static bool IsUsedLong(Volume volume, uint block)
+        {
+            var bit = (int)(block % volume.BlocksInBitmap);
+            return (bit & 31) == 0 && (ulong)block + 32 <= volume.TotalBlocks &&
+                   volume.BitmapBlocks[block / volume.BlocksInBitmap].Map[bit >> 5] == 0;
+        }
+
+        /// <summary>
         /// Mark blocks as used, markspace() in smart file system source.
         /// </summary>
         public static Task MarkUsed(Volume volume, uint start, uint count) => SetBits(volume, start, count, false);
@@ -64,7 +75,59 @@ namespace Hst.Amiga.FileSystems.SmartFileSystem
         /// <summary>
         /// Mark blocks as free, freespace() in smart file system source.
         /// </summary>
-        public static Task MarkFree(Volume volume, uint start, uint count) => SetBits(volume, start, count, true);
+        public static async Task MarkFree(Volume volume, uint start, uint count)
+        {
+            await SetBits(volume, start, count, true);
+
+            if (count > 0 && volume.BlockCache != null)
+            {
+                volume.PendingFreeExtents.Add((start, count));
+            }
+        }
+
+        /// <summary>
+        /// Are any of the blocks still used by the volume on disk, because they were freed after it was flushed.
+        /// </summary>
+        public static bool IsPendingFree(Volume volume, uint start, uint count)
+        {
+            foreach (var extent in volume.PendingFreeExtents)
+            {
+                if (start < (ulong)extent.Start + extent.Count && extent.Start < (ulong)start + count)
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        /// <summary>
+        /// Find free blocks, which are also free on disk, starting search at roving pointer. Blocks are not marked used.
+        /// </summary>
+        /// <returns>Blocks found or null, if not enough free blocks.</returns>
+        public static IList<uint> FindFreeBlocksOnDisk(Volume volume, int count)
+        {
+            if (volume.FreeBlocks < count)
+            {
+                return null;
+            }
+
+            var blocks = new List<uint>(count);
+            for (ulong i = 0; i < volume.TotalBlocks && blocks.Count < count; i++)
+            {
+                var block = (uint)((volume.RovingPointer + i) % volume.TotalBlocks);
+                if (!IsFree(volume, block))
+                {
+                    i += IsUsedLong(volume, block) ? 31U : 0;
+                }
+                else if (!IsPendingFree(volume, block, 1))
+                {
+                    blocks.Add(block);
+                }
+            }
+
+            return blocks.Count < count ? null : blocks;
+        }
 
         private static async Task SetBits(Volume volume, uint start, uint count, bool free)
         {
@@ -125,6 +188,7 @@ namespace Hst.Amiga.FileSystems.SmartFileSystem
                 if (!IsFree(volume, block))
                 {
                     runLength = 0;
+                    block += IsUsedLong(volume, block) ? 31U : 0;
                     continue;
                 }
 
@@ -159,6 +223,7 @@ namespace Hst.Amiga.FileSystems.SmartFileSystem
                 var block = (uint)((startBlock + i) % volume.TotalBlocks);
                 if (!IsFree(volume, block))
                 {
+                    i += IsUsedLong(volume, block) ? 31U : 0;
                     continue;
                 }
 

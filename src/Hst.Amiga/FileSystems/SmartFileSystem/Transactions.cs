@@ -3,16 +3,18 @@ namespace Hst.Amiga.FileSystems.SmartFileSystem
     using System;
     using System.Collections.Generic;
     using System.IO;
+    using System.Linq;
     using System.Threading.Tasks;
     using Blocks;
     using Core.Converters;
+    using BlockCache = FastFileSystem.BlockCache;
 
     /// <summary>
     /// Transactions, see fs/transactions.c in smart file system source.
     /// Smart file system writes changes to metadata blocks as a transaction stored in transaction storage blocks
     /// before writing them in place. If writing is interrupted, the transaction failure block points to the
     /// transaction storage blocks and the transaction must be reapplied when the volume is mounted.
-    /// This implementation writes blocks directly and only replays pending transactions.
+    /// Changed metadata blocks in block cache are written as a transaction, when volume is flushed.
     /// </summary>
     internal static class Transactions
     {
@@ -84,6 +86,135 @@ namespace Hst.Amiga.FileSystems.SmartFileSystem
             }
 
             await Disk.WriteBlock(volume, block, blockBytes);
+        }
+
+        /// <summary>
+        /// Write changed blocks to transaction storage blocks and then the transaction failure block pointing to them,
+        /// so the transaction is reapplied, if writing the blocks in place is interrupted. Transaction storage blocks
+        /// are written to free blocks without marking them used, savetransaction() in smart file system source.
+        /// </summary>
+        /// <returns>False if there are not enough free blocks for the transaction and nothing is written.</returns>
+        public static async Task<bool> Begin(Volume volume, IEnumerable<BlockCache.CachedBlock> dirtyBlocks)
+        {
+            var data = BuildOperations(dirtyBlocks.Select(x => (x.Sector, x.Bytes)));
+            var storageSize = volume.BlockSize - Constants.TransactionStorageHeaderSize;
+            var storageBlocks = Bitmap.FindFreeBlocksOnDisk(volume, (data.Length + storageSize - 1) / storageSize);
+            if (storageBlocks == null)
+            {
+                return false;
+            }
+
+            var blocks = new List<(uint Block, byte[] Bytes)>(storageBlocks.Count);
+            for (var i = 0; i < storageBlocks.Count; i++)
+            {
+                var storageBlock = new TransactionStorageBlock
+                {
+                    OwnBlock = storageBlocks[i],
+                    Next = i < storageBlocks.Count - 1 ? storageBlocks[i + 1] : 0,
+                    Data = new byte[Math.Min(storageSize, data.Length - i * storageSize)]
+                };
+                Array.Copy(data, i * storageSize, storageBlock.Data, 0, storageBlock.Data.Length);
+                blocks.Add((storageBlock.OwnBlock, TransactionBlockBuilder.BuildStorage(storageBlock, volume.BlockSize)));
+            }
+
+            await Disk.WriteBlocks(volume, blocks);
+            await volume.Device.FlushAsync();
+
+            // storage blocks must not be overwritten, if writing fails before transaction ends
+            foreach (var block in storageBlocks)
+            {
+                volume.PendingFreeExtents.Add((block, 1));
+            }
+
+            var transactionBlock = GetTransactionBlock(volume.RootBlock);
+            await Disk.WriteBlock(volume, transactionBlock, TransactionBlockBuilder.BuildFailure(
+                new TransactionFailureBlock { OwnBlock = transactionBlock, FirstTransaction = storageBlocks[0] },
+                volume.BlockSize));
+            await volume.Device.FlushAsync();
+
+            return true;
+        }
+
+        /// <summary>
+        /// End transaction by writing transaction ok block, when all blocks are written in place,
+        /// removetransactionfailure() in smart file system source.
+        /// </summary>
+        public static async Task End(Volume volume)
+        {
+            await volume.Device.FlushAsync();
+
+            var transactionBlock = GetTransactionBlock(volume.RootBlock);
+            await Disk.WriteBlock(volume, transactionBlock, TransactionBlockBuilder.BuildOk(
+                new TransactionOkBlock { OwnBlock = transactionBlock }, volume.BlockSize));
+        }
+
+        /// <summary>
+        /// Build operations (struct OperationInformation) replacing blocks, see <see cref="ParseOperations"/>.
+        /// </summary>
+        public static byte[] BuildOperations(IEnumerable<(uint Block, byte[] Bytes)> blocks)
+        {
+            using (var stream = new MemoryStream())
+            {
+                foreach (var block in blocks)
+                {
+                    var data = Compress(block.Bytes);
+                    stream.WriteByte((byte)(data.Length >> 8));
+                    stream.WriteByte((byte)data.Length);
+                    stream.WriteByte((byte)(block.Block >> 24));
+                    stream.WriteByte((byte)(block.Block >> 16));
+                    stream.WriteByte((byte)(block.Block >> 8));
+                    stream.WriteByte((byte)block.Block);
+                    stream.WriteByte(Constants.OperationEmpty);
+                    stream.Write(data, 0, data.Length);
+
+                    // pad, so next operation starts at even offset
+                    if ((data.Length & 1) == 0)
+                    {
+                        stream.WriteByte(0);
+                    }
+                }
+
+                return stream.ToArray();
+            }
+        }
+
+        /// <summary>
+        /// Compress block to transaction operation data, which is uncompressed to an empty block. Only longs not zero
+        /// are stored, see <see cref="Uncompress"/>.
+        /// </summary>
+        public static byte[] Compress(byte[] blockBytes)
+        {
+            var longs = blockBytes.Length / 4;
+            using (var stream = new MemoryStream(blockBytes.Length + longs / 64 + 1))
+            {
+                var index = 0;
+                while (index < longs)
+                {
+                    var isZero = IsZeroLong(blockBytes, index);
+                    var count = 1;
+                    while (count < 64 && index + count < longs && IsZeroLong(blockBytes, index + count) == isZero)
+                    {
+                        count++;
+                    }
+
+                    stream.WriteByte((byte)((isZero ? 0x00 : 0xc0) | (count - 1)));
+                    if (!isZero)
+                    {
+                        stream.Write(blockBytes, index * 4, count * 4);
+                    }
+
+                    index += count;
+                }
+
+                return stream.ToArray();
+            }
+        }
+
+        private static bool IsZeroLong(byte[] blockBytes, int index)
+        {
+            var offset = index * 4;
+            return blockBytes[offset] == 0 && blockBytes[offset + 1] == 0 && blockBytes[offset + 2] == 0 &&
+                   blockBytes[offset + 3] == 0;
         }
 
         /// <summary>
