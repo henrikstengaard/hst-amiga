@@ -19,13 +19,13 @@ using FileMode = FileSystems.FileMode;
 public class GivenPfs3VolumeWithCachedBlocks : Pfs3TestBase
 {
     [Theory]
-    [InlineData(1, 30)]
-    [InlineData(2, 30)]
-    [InlineData(3, 1)]
-    [InlineData(4, 1)]
-    [InlineData(5, 0)]
+    [InlineData(1, 30, 2400)]
+    [InlineData(2, 30, 10)]
+    [InlineData(3, 1, 2400)]
+    [InlineData(4, 1, 10)]
+    [InlineData(5, 0, 10)]
     public async Task When_ChangingVolumeRandomlyWithFlushes_Then_RemountedVolumeHasSameEntriesAndNoErrors(int seed,
-        int operationsPerFlush)
+        int operationsPerFlush, int cachedBlocks)
     {
         // arrange - formatted disk and model of expected files by directory
         var stream = await CreatePfs3FormattedDisk();
@@ -39,6 +39,7 @@ public class GivenPfs3VolumeWithCachedBlocks : Pfs3TestBase
         // act - change volume randomly
         await using (var volume = await MountVolume(stream))
         {
+            volume.g.glob_lrudata.poolsize = (uint)cachedBlocks;
             for (var i = 0; i < 3000; i++)
             {
                 var directory = model.Keys.ElementAt(random.Next(model.Count));
@@ -184,6 +185,9 @@ public class GivenPfs3VolumeWithCachedBlocks : Pfs3TestBase
             volume.g.glob_lrudata.poolsize = 10;
 
             // act - flush volume and create files in other directories, while file is open
+            // file is in a directory not used by other operations, so nothing else keeps its dir block in cache
+            await volume.CreateDirectory("opendir");
+            await volume.ChangeDirectory("opendir");
             await using (var file = await volume.OpenFile("open", FileMode.Write, true))
             {
                 await file.WriteAsync(data, 0, data.Length / 2);
@@ -204,10 +208,45 @@ public class GivenPfs3VolumeWithCachedBlocks : Pfs3TestBase
         // assert - remounted volume has data written
         await using (var volume = await MountVolume(stream))
         {
+            await volume.ChangeDirectory("opendir");
             await using var file = await volume.OpenFile("open", FileMode.Read);
             using var content = new MemoryStream();
             await file.CopyToAsync(content);
             Assert.Equal(data, content.ToArray());
+        }
+    }
+
+    [Fact]
+    public async Task When_ReadingManyDirectoriesWithoutFlushing_Then_CacheIsLimited()
+    {
+        // arrange - more directories than blocks cached
+        var stream = await CreatePfs3FormattedDisk();
+        await using (var volume = await MountVolume(stream))
+        {
+            for (var i = 0; i < 300; i++)
+            {
+                await volume.ChangeDirectory("/");
+                await volume.CreateDirectory($"dir{i}");
+                await volume.ChangeDirectory($"dir{i}");
+                await volume.CreateFile("file");
+            }
+        }
+
+        // act - look up and read a file in each directory like copying from volume does
+        var countingStream = new CountingStream(stream);
+        await using (var volume = await MountVolume(countingStream))
+        {
+            volume.g.glob_lrudata.poolsize = 50;
+            for (var i = 0; i < 300; i++)
+            {
+                await volume.ChangeDirectory($"/dir{i}");
+                Assert.NotNull((await volume.FindEntry("file")).Entry);
+                await using var file = await volume.OpenFile("file", FileMode.Read);
+            }
+
+            // assert - cache isn't filled with locked blocks and index blocks are kept in cache
+            Assert.InRange(volume.g.glob_lrudata.LRUqueue.Count + volume.g.glob_lrudata.LRUpool.Count, 1, 60);
+            Assert.InRange(countingStream.Reads, 300, 600);
         }
     }
 
