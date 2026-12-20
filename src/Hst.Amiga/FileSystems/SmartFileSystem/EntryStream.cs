@@ -75,6 +75,19 @@ namespace Hst.Amiga.FileSystems.SmartFileSystem
 
         private async Task FlushInternal()
         {
+            await UpdateObject();
+
+            if (writable)
+            {
+                await Disk.FlushIfNeeded(volume);
+            }
+        }
+
+        /// <summary>
+        /// Update size and date of file object, if file is changed.
+        /// </summary>
+        private async Task UpdateObject()
+        {
             if (!dirty)
             {
                 return;
@@ -115,10 +128,21 @@ namespace Hst.Amiga.FileSystems.SmartFileSystem
             {
                 var blockIndex = position / volume.BlockSize;
                 var offsetInBlock = (int)(position % volume.BlockSize);
-                var length = Math.Min(volume.BlockSize - offsetInBlock, bytesToRead - bytesRead);
+                var wholeBlocks = offsetInBlock == 0 ? (bytesToRead - bytesRead) / volume.BlockSize : 0;
+                var (block, blocks) = MapBlocks(blockIndex, Math.Max(1, wholeBlocks));
 
-                var blockBytes = await Disk.ReadBlock(volume, MapBlock(blockIndex));
-                Array.Copy(blockBytes, offsetInBlock, buffer, offset + bytesRead, length);
+                int length;
+                if (wholeBlocks > 0)
+                {
+                    await Disk.ReadDataBlocks(volume, block, blocks, buffer, offset + bytesRead);
+                    length = blocks * volume.BlockSize;
+                }
+                else
+                {
+                    length = Math.Min(volume.BlockSize - offsetInBlock, bytesToRead - bytesRead);
+                    var blockBytes = await Disk.ReadBlock(volume, block);
+                    Array.Copy(blockBytes, offsetInBlock, buffer, offset + bytesRead, length);
+                }
 
                 bytesRead += length;
                 position += length;
@@ -248,25 +272,24 @@ namespace Hst.Amiga.FileSystems.SmartFileSystem
             {
                 var blockIndex = writePosition / volume.BlockSize;
                 var offsetInBlock = (int)(writePosition % volume.BlockSize);
-                var length = Math.Min(volume.BlockSize - offsetInBlock, count - bytesWritten);
-                var block = MapBlock(blockIndex);
+                var wholeBlocks = offsetInBlock == 0 ? (count - bytesWritten) / volume.BlockSize : 0;
+                var (block, blocks) = MapBlocks(blockIndex, Math.Max(1, wholeBlocks));
 
-                byte[] blockBytes;
-                if (length == volume.BlockSize)
+                int length;
+                if (wholeBlocks > 0)
                 {
-                    blockBytes = new byte[volume.BlockSize];
-                }
-                else if (blockIndex * volume.BlockSize < size)
-                {
-                    blockBytes = await Disk.ReadBlock(volume, block);
+                    await Disk.WriteDataBlocks(volume, block, blocks, buffer, offset + bytesWritten);
+                    length = blocks * volume.BlockSize;
                 }
                 else
                 {
-                    blockBytes = new byte[volume.BlockSize];
+                    length = Math.Min(volume.BlockSize - offsetInBlock, count - bytesWritten);
+                    var blockBytes = blockIndex * volume.BlockSize < size
+                        ? await Disk.ReadBlock(volume, block)
+                        : new byte[volume.BlockSize];
+                    Array.Copy(buffer, offset + bytesWritten, blockBytes, offsetInBlock, length);
+                    await Disk.WriteBlock(volume, block, blockBytes);
                 }
-
-                Array.Copy(buffer, offset + bytesWritten, blockBytes, offsetInBlock, length);
-                await Disk.WriteBlock(volume, block, blockBytes);
 
                 bytesWritten += length;
                 writePosition += length;
@@ -282,14 +305,16 @@ namespace Hst.Amiga.FileSystems.SmartFileSystem
         /// <summary>
         /// Map file block index to disk block using extents.
         /// </summary>
-        private uint MapBlock(long blockIndex)
+        /// <returns>Disk block and number of adjacent disk blocks up to max blocks.</returns>
+        private (uint Block, int Blocks) MapBlocks(long blockIndex, int maxBlocks)
         {
             var start = 0L;
             foreach (var extent in extents)
             {
                 if (blockIndex < start + extent.Blocks)
                 {
-                    return extent.Key + (uint)(blockIndex - start);
+                    return (extent.Key + (uint)(blockIndex - start),
+                        (int)Math.Min(maxBlocks, start + extent.Blocks - blockIndex));
                 }
 
                 start += extent.Blocks;
@@ -308,20 +333,54 @@ namespace Hst.Amiga.FileSystems.SmartFileSystem
                 throw new DiskFullException("Disk full, not enough free blocks");
             }
 
+            // find all runs before allocating them, so volume is consistent if it's flushed
+            var runs = new List<(uint Start, uint Length)>();
+            var last = extents.LastOrDefault();
+            var hint = last != null ? last.Key + last.Blocks : volume.RovingPointer;
             while (blocks > 0)
             {
-                var last = extents.LastOrDefault();
-                var hint = last != null ? last.Key + last.Blocks : volume.RovingPointer;
                 var run = Bitmap.FindRun(volume, hint, (uint)Math.Min(blocks, Constants.MaxExtentBlocks));
                 if (run == null)
                 {
                     throw new DiskFullException("Disk full, not enough free blocks");
                 }
 
-                await Bitmap.MarkUsed(volume, run.Value.Start, run.Value.Length);
-                await AddBlocks(run.Value.Start, (ushort)run.Value.Length);
-                volume.RovingPointer = run.Value.Start + run.Value.Length;
+                runs.Add(run.Value);
+                hint = run.Value.Start + run.Value.Length;
                 blocks -= run.Value.Length;
+            }
+
+            // blocks freed must be free on disk before they are overwritten with data
+            if (runs.Any(x => Bitmap.IsPendingFree(volume, x.Start, x.Length)))
+            {
+                await UpdateObject();
+                await Disk.Flush(volume);
+            }
+
+            // mark all runs used first, as adding blocks can allocate free blocks for a new admin space
+            foreach (var run in runs)
+            {
+                await Bitmap.MarkUsed(volume, run.Start, run.Length);
+            }
+
+            var added = 0;
+            try
+            {
+                foreach (var run in runs)
+                {
+                    await AddBlocks(run.Start, (ushort)run.Length);
+                    volume.RovingPointer = run.Start + run.Length;
+                    added++;
+                }
+            }
+            catch (DiskFullException)
+            {
+                foreach (var run in runs.Skip(added))
+                {
+                    await Bitmap.MarkFree(volume, run.Start, run.Length);
+                }
+
+                throw;
             }
         }
 

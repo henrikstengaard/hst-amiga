@@ -737,8 +737,15 @@ public partial class GivenSmartFileSystemDoctor : SmartFileSystemTestBase
         return RootBlockParser.Parse(await ReadRawBlock(volume, 0));
     }
 
-    private static async Task<Volume> MountRaw(Stream stream) =>
-        await SmartFileSystemHelper.Mount(stream, await ReadPartitionBlock(stream));
+    /// <summary>
+    /// Mount volume without block cache, so blocks changed are written directly to disk.
+    /// </summary>
+    private static async Task<Volume> MountRaw(Stream stream)
+    {
+        var volume = await SmartFileSystemHelper.Mount(stream, await ReadPartitionBlock(stream));
+        volume.BlockCache = null;
+        return volume;
+    }
 
     private static async Task<SfsObject> ReadRootObject(Stream stream)
     {

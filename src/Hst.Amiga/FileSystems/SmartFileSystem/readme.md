@@ -34,6 +34,20 @@ unfinished transaction is not resized.
 var result = await SmartFileSystemResizer.Resize(stream, 1, new PartitionResizeOptions { NewHighCyl = 2000 });
 ```
 
+## Cached blocks and transactions
+
+Metadata blocks (directories, files, extents and bitmap) are cached in memory by `SmartFileSystemVolume`. Changed blocks are
+written to disk, when the volume is flushed or disposed, or at the end of an operation when 512 blocks are changed. Data of
+files is written directly. Call `Flush` to make sure changes are written, as they are lost if the volume isn't disposed.
+
+Like Smart File System, changed blocks are written as a transaction: they are first written to free blocks as transaction
+storage blocks and the transaction failure block is set, then they are written in place and at last the transaction ok block is
+written. If writing is interrupted, the volume has either none of the changes or the transaction is reapplied, when the volume
+is mounted by this implementation or by Smart File System. Differences to Smart File System:
+- Operations in a transaction always contain the whole block (`OI_EMPTY`), not only the changes to the block on disk.
+- Blocks freed are not reused for data or transaction storage blocks, until the volume is flushed. The volume is flushed, if a
+  file being written needs them.
+
 ## DOS types
 
 | Dostype | Dostype hex | Supported | Description                                                                                                                                                       |
@@ -43,7 +57,8 @@ var result = await SmartFileSystemResizer.Resize(stream, 1, new PartitionResizeO
 
 ## Limitations
 
-- Changes are written directly to blocks without using transactions. Pending transactions from an interrupted write by Smart File System are reapplied when mounting a volume. If the stream is read only, reapplied blocks are kept in memory.
+- Pending transactions from an interrupted write are reapplied when mounting a volume. If the stream is read only, reapplied blocks are kept in memory.
+- Changes are written without a transaction, if there is not enough free space to store it.
 - Deleted files are deleted permanently and not moved to recycled directory.
 - Hard links are not supported by Smart File System. Create link creates a soft link.
 - Names can be max 100 characters, comments max 79 characters and volume name max 30 characters.

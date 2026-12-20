@@ -192,6 +192,7 @@ namespace Hst.Amiga.FileSystems.SmartFileSystem
                 Protection = ProtectionHelper.DefaultProtection,
                 DateModified = DateTime.Now
             });
+            await Disk.FlushIfNeeded(volume);
         }
 
         /// <summary>
@@ -244,6 +245,7 @@ namespace Hst.Amiga.FileSystems.SmartFileSystem
                 Protection = ProtectionHelper.DefaultProtection,
                 DateModified = DateTime.Now
             }, linkPath);
+            await Disk.FlushIfNeeded(volume);
         }
 
         /// <summary>
@@ -406,6 +408,8 @@ namespace Hst.Amiga.FileSystems.SmartFileSystem
             {
                 await Objects.BumpObject(volume, destinationDirNode);
             }
+
+            await Disk.FlushIfNeeded(volume);
         }
 
         /// <summary>
@@ -417,6 +421,7 @@ namespace Hst.Amiga.FileSystems.SmartFileSystem
             EnsureWritable();
             var objectInfo = await FindObjectInfo(entryName);
             await DeleteObject(objectInfo, ignoreProtectionBits);
+            await Disk.FlushIfNeeded(volume);
         }
 
         private async Task DeleteObject(ObjectInfo objectInfo, bool ignoreProtectionBits)
@@ -450,6 +455,7 @@ namespace Hst.Amiga.FileSystems.SmartFileSystem
             if (objectInfo.Container.Fits(volume.BlockSize))
             {
                 await Disk.WriteObjectContainer(volume, objectInfo.Container);
+                await Disk.FlushIfNeeded(volume);
                 return;
             }
 
@@ -457,6 +463,7 @@ namespace Hst.Amiga.FileSystems.SmartFileSystem
             var dirNode = objectInfo.ParentNode;
             await Objects.DetachObject(volume, objectInfo);
             await Objects.AttachObject(volume, dirNode, sfsObject);
+            await Disk.FlushIfNeeded(volume);
         }
 
         /// <summary>
@@ -469,6 +476,7 @@ namespace Hst.Amiga.FileSystems.SmartFileSystem
             var objectInfo = await FindObjectInfo(entryName);
             await Objects.UpdateObject(volume, objectInfo.Object.ObjectNode,
                 o => o.Protection = ProtectionHelper.ToProtection(protectionBits, o.Protection));
+            await Disk.FlushIfNeeded(volume);
         }
 
         /// <summary>
@@ -480,18 +488,17 @@ namespace Hst.Amiga.FileSystems.SmartFileSystem
             EnsureWritable();
             var objectInfo = await FindObjectInfo(entryName);
             await Objects.UpdateObject(volume, objectInfo.Object.ObjectNode, o => o.DateModified = date);
+            await Disk.FlushIfNeeded(volume);
         }
 
         /// <summary>
-        /// Flush file system changes
+        /// Flush file system changes. Changes to directories, files and free space are kept in memory, until volume is
+        /// flushed or disposed, or many blocks are changed.
         /// </summary>
         public async Task Flush(CancellationToken cancellationToken = default)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (!volume.IsReadOnly)
-            {
-                await volume.Device.FlushAsync();
-            }
+            await Disk.Flush(volume);
         }
 
         public IEnumerable<string> GetStatus()
