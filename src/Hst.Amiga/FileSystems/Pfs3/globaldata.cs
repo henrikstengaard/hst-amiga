@@ -82,6 +82,12 @@
 
 
         public readonly IDictionary<uint, SearchInDirCacheItem> SearchInDirCache;
+
+        /// <summary>
+        /// Files opened and not closed yet. File entries in volume data are cleared, when a file is opened, and can't
+        /// be used for this.
+        /// </summary>
+        public readonly HashSet<fileentry> OpenFiles = new HashSet<fileentry>();
     }
 
     internal class SearchInDirCacheItem

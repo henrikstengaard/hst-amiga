@@ -106,7 +106,8 @@
         }
 
         /// <summary>
-        /// Unlock all cached blocks except dir blocks referenced by open files. Original pfs3 unlocks blocks for each
+        /// Unlock all cached blocks except dir blocks referenced by open files. Called at the start of each operation, as
+        /// locked blocks are not reused and fill the cache. Original pfs3 unlocks blocks for each
         /// packet it handles and restores references to blocks, that have been reused.
         /// </summary>
         /// <param name="g"></param>
@@ -114,9 +115,9 @@
         {
             Macro.UnlockAll(g);
 
-            foreach (var entry in g.currentvolume.fileentries)
+            foreach (var fileEntry in g.OpenFiles)
             {
-                var dirblock = entry.ListEntry?.info?.file?.dirblock;
+                var dirblock = fileEntry.ListEntry?.info?.file?.dirblock;
                 if (dirblock != null)
                 {
                     Macro.Lock(dirblock, g);

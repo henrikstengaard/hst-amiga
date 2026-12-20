@@ -52,11 +52,12 @@ it's mounted, are not supported.
 Dates, names and comments of dir entries are changed to the values read back from disk, when they are written: dates have a
 precision of 1/50 second and characters not in ISO-8859-1 are replaced.
 
-### Cached blocks are unlocked when flushing
+### Cached blocks are unlocked for each operation
 
-PFS3 unlocks all cached blocks for each packet it handles. This was not ported, so a block locked stayed locked until cached
-blocks were freed by flushing. Blocks are now unlocked when volume is flushed. Dir blocks of open files stay locked, where PFS3
-allows them to be reused and loads them again.
+PFS3 unlocks all cached blocks for each packet it handles. This was not ported, so a block locked stayed locked and the cache was
+filled with locked dir blocks, when reading many directories without flushing. Blocks are now unlocked at the start of each
+operation and when volume is flushed. Dir blocks of open files stay locked, where PFS3 allows them to be reused and loads them
+again.
 
 ### Index block marked changed when removing empty anode blocks
 

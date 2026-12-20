@@ -17,6 +17,7 @@
             this.fileEntry = fileEntry;
             this.g = g;
             this.dataWritten = false;
+            g.OpenFiles.Add(fileEntry);
         }
 
         protected override void Dispose(bool disposing)
@@ -43,10 +44,17 @@
 
         private async Task CloseInternal()
         {
-            await File.Close(fileEntry, g);
-            if (dataWritten)
+            try
             {
-                await Disk.UpdateDataCache(g);
+                await File.Close(fileEntry, g);
+                if (dataWritten)
+                {
+                    await Disk.UpdateDataCache(g);
+                }
+            }
+            finally
+            {
+                g.OpenFiles.Remove(fileEntry);
             }
         }
 

@@ -88,6 +88,7 @@
             IProgress<FileNameScanProgress> progress = null, CancellationToken cancellationToken = default)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            Lru.UnlockBlocks(g);
             if (maxFileNameLength < MinSupportedMaxFileNameLength || maxFileNameLength > MaxSupportedMaxFileNameLength)
             {
                 throw new ArgumentOutOfRangeException(nameof(maxFileNameLength),
@@ -182,6 +183,7 @@
         public async Task<IEnumerable<Entry>> ListEntries(CancellationToken cancellationToken = default)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            Lru.UnlockBlocks(g);
             return (await Directory.GetDirEntries(dirNodeNr, g)).Select(DirEntryConverter.ToEntry).ToList();
         }
 
@@ -199,6 +201,7 @@
         public async Task<FindEntryResult> FindEntry(string name, CancellationToken cancellationToken = default)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            Lru.UnlockBlocks(g);
             if (name.IndexOf("/", StringComparison.Ordinal) >= 0 || name.IndexOf("\\", StringComparison.Ordinal) >= 0)
             {
                 throw new ArgumentException("Name contains directory separator", nameof(name));
@@ -222,6 +225,7 @@
         public async Task ChangeDirectory(string path, CancellationToken cancellationToken = default)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            Lru.UnlockBlocks(g);
             var isRootPath = path.StartsWith("/");
             var relativePath = (isRootPath ? path.Substring(1) : path).TrimEnd('/');
             var currentDirectory = isRootPath ? await Directory.GetRoot(g) : await GetCurrentDirectory();
@@ -259,6 +263,7 @@
         public async Task CreateDirectory(string dirName, CancellationToken cancellationToken = default)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            Lru.UnlockBlocks(g);
             var currentDirectory = await GetCurrentDirectory();
             var entry = await Directory.NewDir(currentDirectory, dirName, g);
 
@@ -300,6 +305,7 @@
         public async Task CreateLink(string linkName, string name, bool overwrite = false, bool ignoreProtectionBits = false, CancellationToken cancellationToken = default)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            Lru.UnlockBlocks(g);
             g.IgnoreProtectionBits = ignoreProtectionBits;
 
             var currentDirectory = await GetCurrentDirectory();
@@ -382,6 +388,7 @@
         public async Task<Stream> OpenFile(string fileName, FileMode mode, bool overwrite = false, bool ignoreProtectionBits = false, CancellationToken cancellationToken = default)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            Lru.UnlockBlocks(g);
             g.IgnoreProtectionBits = ignoreProtectionBits;
             var currentDirectory = await GetCurrentDirectory();
             
@@ -401,6 +408,7 @@
         public async Task Delete(string name, bool ignoreProtectionBits = false, CancellationToken cancellationToken = default)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            Lru.UnlockBlocks(g);
             g.IgnoreProtectionBits = ignoreProtectionBits;
             var currentDirectory = await GetCurrentDirectory();
             var objectInfo = currentDirectory.Clone();
@@ -421,6 +429,7 @@
         public async Task Rename(string oldName, string newName, CancellationToken cancellationToken = default)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            Lru.UnlockBlocks(g);
             var currentDirectory = await GetCurrentDirectory();
             var srcInfo = currentDirectory.Clone();
             if ((await Directory.Find(srcInfo, oldName, g)).Any())
@@ -453,6 +462,7 @@
         public async Task SetComment(string name, string comment, CancellationToken cancellationToken = default)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            Lru.UnlockBlocks(g);
             var currentDirectory = await GetCurrentDirectory();
             var objectInfo = currentDirectory.Clone();
             if ((await Directory.Find(objectInfo, name, g)).Any())
@@ -471,6 +481,7 @@
         public async Task SetProtectionBits(string name, ProtectionBits protectionBits, CancellationToken cancellationToken = default)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            Lru.UnlockBlocks(g);
             var currentDirectory = await GetCurrentDirectory();
             var objectInfo = currentDirectory.Clone();
             if ((await Directory.Find(objectInfo, name, g)).Any())
@@ -489,6 +500,7 @@
         public async Task SetDate(string name, DateTime date, CancellationToken cancellationToken = default)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            Lru.UnlockBlocks(g);
             var currentDirectory = await GetCurrentDirectory();
             var objectInfo = currentDirectory.Clone();
             if ((await Directory.Find(objectInfo, name, g)).Any())
@@ -509,6 +521,7 @@
             await anodes.GetAnode(canode, dirNodeNr, g);
             
             var dirBlock = await Directory.LoadDirBlock(canode.blocknr, g);
+            Macro.Lock(dirBlock, g);
             
             return new objectinfo
             {
@@ -613,6 +626,7 @@
         public async Task<string> GetCurrentPath(CancellationToken cancellationToken = default)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            Lru.UnlockBlocks(g);
             var currentDirectory = await GetCurrentDirectory();
             var parentDirectory = new objectinfo();
             var pathComponents = new LinkedList<string>();
